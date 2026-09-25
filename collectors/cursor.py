@@ -186,6 +186,26 @@ def _collect_api() -> dict:
         period = _http_json("POST", USAGE_URL, cookie_header, "{}")
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "replace")[:200]
+        loc = e.headers.get("Location") or ""
+        # WorkOS session expiry: API 307s to a WorkOS authorize URL (and the
+        # summary endpoint 401s with not_authenticated) once the
+        # WorkosCursorSessionToken cookie lapses (~60d lifetime).
+        if (
+            e.code in (301, 302, 307, 308)
+            or e.code == 401
+            or "not_authenticated" in body
+            or "workos.com/user_management/authorize" in loc
+        ):
+            return provider_record(
+                "cursor",
+                plan="Pro",
+                status="login_required",
+                source="api",
+                notes=(
+                    "Cursor session expired — log into cursor.com in Chrome "
+                    "to refresh WorkosCursorSessionToken"
+                ),
+            )
         return provider_record(
             "cursor",
             status="error",
