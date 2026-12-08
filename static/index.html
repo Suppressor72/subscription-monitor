@@ -126,6 +126,24 @@
       border-color: #a66a1e;
       box-shadow: 0 0 0 1px rgba(245, 165, 36, 0.3), 0 8px 24px rgba(245, 165, 36, 0.12);
     }
+    /* Manual override = grey "not live" chrome — distinct from amber auth and red stale */
+    .card.manual {
+      background: linear-gradient(180deg, #1e1e24 0%, #17171c 55%, #131317 100%);
+      border-color: #4a4a58;
+      box-shadow: none;
+      opacity: 0.92;
+    }
+    .badge.manual {
+      color: #c9c9d4; border-color: #5a5a6a; background: rgba(120, 120, 140, 0.18);
+      font-weight: 600;
+    }
+    .pace.manual { color: #8a8a9a; font-style: italic; }
+    .bar-seg.m { background: #6a6a7a; }
+    .manual-tag {
+      font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.08em;
+      padding: 1px 6px; border-radius: 4px; margin-left: 6px; vertical-align: middle;
+      color: #c9c9d4; background: rgba(120, 120, 140, 0.22); border: 1px solid #5a5a6a;
+    }
     .card h2 {
       margin: 0 0 4px;
       font-size: 1.05rem;
@@ -594,6 +612,17 @@
     function displayStatus(p) {
       const base = (p && p.status) || 'unknown';
       const age = ageMs(p && p.collected_at);
+      // Manual override is its own state, judged before age: the collector
+      // re-stamps collected_at every cycle, so age-stale would never fire
+      // and the card would look live.
+      if (base === 'manual') {
+        return {
+          key: 'manual',
+          label: 'manual',
+          ageMs: age,
+          reason: p.notes || 'Showing manual override — not live data',
+        };
+      }
       const isAgeStale = age != null && age > STALE_AFTER_MS;
       if (isAgeStale) {
         return {
@@ -642,6 +671,7 @@
 
     /** True when the bar would show red (same rule as paceSegments). */
     function isRedZone(w) {
+      if (!w || w.manual || w.pace === 'manual') return false; // seeds never alert
       const pct = clampPct(w && w.pct_used);
       if (pct == null) return false;
       const seg = paceSegments(pct, w.pct_time_elapsed);
@@ -698,6 +728,14 @@
 
     function barHtml(w) {
       const pct = w.pct_used;
+      // Manual windows: single grey fill, no pace marks, no red zone.
+      if (w.manual || w.pace === 'manual') {
+        const used = clampPct(pct) ?? 0;
+        const segs = used > 0
+          ? `<span class="bar-seg m" style="width:${used}%"></span>`
+          : '';
+        return `<div class="bar"><div class="bar-track">${segs}</div></div>`;
+      }
       const seg = paceSegments(pct, w.pct_time_elapsed);
       const segs = [];
       if (seg.g > 0.05) segs.push(`<span class="bar-seg g" style="width:${seg.g}%"></span>`);
@@ -903,9 +941,9 @@
             : '';
           return `<div class="win">
             <div class="win-top">
-              <span>${w.name || 'usage'}${cdHtml}</span>
+              <span>${w.name || 'usage'}${cdHtml}${(w.manual || w.pace === 'manual') ? '<span class="manual-tag" title="Value from manual_overrides.json — not live">manual</span>' : ''}</span>
               <span><strong>${pct == null ? '—' : Number(pct).toFixed(0) + '%'}</strong>
-                <span class="pace ${w.pace || 'unknown'}"> ${w.pace || ''}</span>
+                <span class="pace ${w.pace || 'unknown'}"> ${w.pace === 'manual' ? 'not live' : (w.pace || '')}</span>
               </span>
             </div>
             ${barHtml(w)}

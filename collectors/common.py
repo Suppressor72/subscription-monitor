@@ -453,11 +453,12 @@ def provider_record(
     source: str = "api",
     raw: Any = None,
     banked_resets: Optional[dict[str, Any]] = None,
+    manual: bool = False,
 ) -> dict[str, Any]:
     rec = {
         "provider": provider,
         "plan": plan,
-        "status": status,  # ok | error | stub | login_required
+        "status": status,  # ok | manual | error | stub | login_required
         "source": source,
         "collected_at": iso(),
         "notes": notes,
@@ -465,6 +466,8 @@ def provider_record(
         # Kept in-memory only; stripped before write_snapshot
         "raw": raw,
     }
+    if manual:
+        rec["manual"] = True
     if banked_resets is not None:
         rec["banked_resets"] = banked_resets
     return rec
@@ -534,12 +537,18 @@ def derive_alerts(providers: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 }
             )
             continue
-        if p.get("status") in ("stub", "login_required"):
+        if p.get("status") in ("stub", "login_required", "manual"):
+            level = "info" if p.get("status") == "stub" else "warn"
+            default_msg = {
+                "stub": "no live collector yet",
+                "login_required": "login required",
+                "manual": "showing manual override (not live)",
+            }[p["status"]]
             alerts.append(
                 {
-                    "level": "info",
+                    "level": level,
                     "provider": p["provider"],
-                    "message": p.get("notes") or "no live collector yet",
+                    "message": p.get("notes") or default_msg,
                 }
             )
             continue

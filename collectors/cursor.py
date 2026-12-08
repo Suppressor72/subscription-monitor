@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -94,6 +95,30 @@ def _best_cookie_file() -> Optional[Path]:
     return _cookie_file()
 
 
+def _token_row_exists(cookie_path: Path) -> bool:
+    """True if the Cookies DB still holds a WorkosCursorSessionToken row.
+
+    browser_cookie3 drops expired cookies, so "no session in the jar" is
+    ambiguous: never logged in, or logged in but expired. The raw row tells
+    us which, so the login_required note can say so.
+    """
+    try:
+        import sqlite3
+
+        con = sqlite3.connect(
+            f"file:{cookie_path}?mode=ro&immutable=1", uri=True, timeout=2
+        )
+        try:
+            row = con.execute(
+                "SELECT 1 FROM cookies WHERE name='WorkosCursorSessionToken' LIMIT 1"
+            ).fetchone()
+        finally:
+            con.close()
+        return row is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _load_cookie_header() -> tuple[Optional[str], Optional[str]]:
     """Return (cookie_header, error_note). Never logs token values."""
     # Explicit token override (user-pasted) — highest priority
@@ -123,15 +148,27 @@ def _load_cookie_header() -> tuple[Optional[str], Optional[str]]:
         )
         parts = []
         has_session = False
+        session_expired = False
         for c in cj:
             parts.append(f"{c.name}={c.value}")
             if c.name == "WorkosCursorSessionToken":
                 has_session = True
-        if not has_session:
+                # Pre-check expiry so we report login_required without an HTTP
+                # round-trip. browser_cookie3 already drops expired cookies, so
+                # if the token is missing but a row exists in the DB, it expired.
+                exp = getattr(c, "expires", None)
+                if exp and time.time() > float(exp):
+                    session_expired = True
+        if not has_session or session_expired:
+            why = (
+                "WorkosCursorSessionToken has expired"
+                if (session_expired or _token_row_exists(cookie_path))
+                else "No WorkosCursorSessionToken found"
+            )
             return (
                 None,
-                f"No WorkosCursorSessionToken in {cookie_path.parent.name} "
-                "(log into cursor.com in that Chrome profile)",
+                f"login_required:{why} — log into cursor.com in Chrome "
+                f"({cookie_path.parent.name} profile) to refresh it",
             )
         return "; ".join(parts), None
     except Exception as e:  # noqa: BLE001
@@ -174,6 +211,16 @@ def _ms_or_iso_to_iso(val: Any) -> Optional[str]:
 def _collect_api() -> dict:
     cookie_header, err = _load_cookie_header()
     if not cookie_header:
+        # _load_cookie_header prefixes time-sensitive auth states so we surface
+        # login_required (amber, actionable) instead of a generic error.
+        if err and err.startswith("login_required:"):
+            return provider_record(
+                "cursor",
+                plan="Pro",
+                status="login_required",
+                source="api",
+                notes=err.split(":", 1)[1],
+            )
         return provider_record(
             "cursor",
             plan="Pro",
@@ -343,6 +390,9 @@ def from_override(ov: dict[str, Any]) -> dict:
     end = ov.get("cycle_end")
     frac = cycle_fraction(start, end)
     pct_time = round(frac * 100.0, 1) if frac is not None else None
+    # Manual values are a point-in-time seed, not a live meter. Never paint a
+    # pace verdict against a cycle clock — that showed "ON PACE" at 100%
+    # elapsed for months. Display-only: grey, no pace, no red-zone alerts.
     windows = [
         {
             "name": "Monthly Quota",
@@ -350,8 +400,9 @@ def from_override(ov: dict[str, Any]) -> dict:
             "pct_used": pct_f,
             "resets_at": end,
             "cycle_start": start,
-            "pct_time_elapsed": pct_time,
-            "pace": pace_status(pct_f, pct_time),
+            "pct_time_elapsed": None,
+            "pace": "manual",
+            "manual": True,
             "on_demand": ov.get("on_demand", "disabled"),
             "details": ov.get("details"),
         }
@@ -360,27 +411,37 @@ def from_override(ov: dict[str, Any]) -> dict:
         "cursor",
         plan=ov.get("plan") or "Pro",
         windows=windows,
-        status="ok",
+        status="manual",
         source="manual",
+        manual=True,
         notes=ov.get("notes") or "From manual_overrides.json",
         raw=ov,
     )
 
 
 def collect() -> dict:
-    """Prefer live API; fall back to manual_overrides on auth/network failure."""
+    """Prefer live API; fall back to manual_overrides on network/error only.
+
+    login_required is NEVER masked by manual data: an expired session is an
+    actionable state Greg must fix, and a stale override made it invisible
+    for 13 days (2026-11-24 → 12-07). Manual fallback is for transient
+    failures only, and is stamped manual so the UI never paints it as live.
+    """
     live = _collect_api()
     if live.get("status") == "ok":
+        return live
+    if live.get("status") == "login_required":
         return live
 
     ov = (read_manual_overrides().get("cursor") or {}).copy()
     if ov:
         manual = from_override(ov)
         manual["notes"] = (
-            f"API failed ({live.get('notes')}); using manual_overrides. "
-            + (manual.get("notes") or "")
+            f"API failed ({live.get('notes')}); showing manual_overrides "
+            "(NOT live). " + (manual.get("notes") or "")
         ).strip()
-        manual["status"] = "stale"
+        manual["status"] = "manual"
+        manual["manual"] = True
         return manual
 
     return live
